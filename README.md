@@ -19,10 +19,6 @@ ceshi/
 └── README.md          # 项目说明文档
 ```
 
-## 环境要求
-
-- Python >= 3.12
-
 ## 快速开始
 
 ### 1. 运行入口程序
@@ -54,49 +50,6 @@ ceshi.ceshi()
 ```python
 def ceshi():
     print("Hello from ceshi!")
-```
-
-## Git 笔记（git notes）
-
-Git 笔记（`git notes`）用于在不修改提交记录（commit）本身的情况下，为某个提交附加额外的说明信息。笔记存储于独立的引用 `refs/notes/commits` 中，因此不会改变原有的提交哈希，适合用于代码审查批注、缺陷跟踪链接等场景。
-
-### 添加笔记
-
-```bash
-git notes add -m "这是一个测试提交的备注" <commit-hash>
-```
-
-### 查看笔记
-
-```bash
-git notes show <commit-hash>
-```
-
-### 查看所有提交及对应笔记
-
-```bash
-git log --show-notes
-```
-
-### 列出所有笔记
-
-```bash
-git notes list
-```
-
-### 删除笔记
-
-```bash
-git notes remove <commit-hash>
-```
-
-### 推送与拉取笔记
-
-笔记默认不会被 `push` 和 `fetch` 同步，需要显式指定：
-
-```bash
-git push origin refs/notes/commits
-git fetch origin refs/notes/commits:refs/notes/commits
 ```
 
 ## 开发说明
