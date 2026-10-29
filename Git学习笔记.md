@@ -5,8 +5,8 @@
 > - 适用对象：Git 零基础新人
 > - 学习路径：安装配置 → 基础操作 → 分支管理 → GitHub 协作 → 撤销回退 → 高级技巧
 > - 配套平台：GitHub（全球最大的代码托管平台）
-> - 文档版本：v1.0
-> - 最后更新：2026-08-14
+> - 文档版本：v1.1
+> - 最后更新：2026-10-29
 
 ---
 
@@ -64,7 +64,14 @@
   - [9.1 常用别名设置](#91-常用别名设置)
   - [9.2 其他实用配置](#92-其他实用配置)
   - [9.3 常见问题排查](#93-常见问题排查)
-- [第十章 常用命令速查表](#第十章-常用命令速查表)
+- [第十章 版本发布与自动化](#第十章-版本发布与自动化github-actions--release)
+  - [10.1 版本发布全流程概览](#101-版本发布全流程概览)
+  - [10.2 更新包内容与版本号](#102-更新包内容与版本号编辑操作)
+  - [10.3 提交改动并打标签](#103-提交改动并打标签)
+  - [10.4 编写 GitHub Actions Workflow](#104-编写-github-actions-workflow)
+  - [10.5 创建与更新 Release](#105-创建与更新-release)
+  - [10.6 常见问题排查](#106-常见问题排查)
+- [第十一章 常用命令速查表](#第十一章-常用命令速查表)
 - [附录：GitHub 学习资源](#附录github-学习资源)
 
 ---
@@ -1011,7 +1018,242 @@ git blame 文件名
 
 ---
 
-## 第十章 常用命令速查表
+## 第十章 版本发布与自动化（GitHub Actions + Release）
+
+发布一个新版本，本质是：**改好代码 → 打 tag → 推送触发自动化构建 → 产出各平台安装包 → 挂到 Release 上**。本章把这条链路串起来，重点讲清三件事——更新包的编辑操作、调用 workflow 流程、用 git 更新 Release 与 tag。
+
+### 10.1 版本发布全流程概览
+
+完整发布链路：
+
+```
+① 修改代码 / 更新版本号 / 更新变更日志（编辑操作）
+        │
+        ▼
+② git add && git commit（提交改动）
+        │
+        ▼
+③ git tag -a v1.1.0（打版本标签）
+        │
+        ▼
+④ git push --follow-tags（推送代码与标签）
+        │
+        ▼
+⑤ 触发 GitHub Actions Workflow（自动构建各平台 pkg 包）
+        │
+        ▼
+⑥ 创建 / 更新 Release（自动挂载构建产物）
+```
+
+> 核心理解：**tag 是整条链路的"扳机"**。推送 tag 会自动触发 workflow，workflow 构建出各平台的包，再自动发布到 Release。一次 push，全流程自动化。
+
+### 10.2 更新包内容与版本号（编辑操作）
+
+发布前先完成代码层面的"编辑操作"，共三步：
+
+**Step 1：修改功能代码或修复 Bug**
+
+直接编辑源码，随后正常提交。
+
+**Step 2：更新版本号**
+
+不同语言/工具的版本号位置不同：
+
+| 语言/工具 | 版本号位置 | 示例 |
+|-----------|-----------|------|
+| Python (pyproject.toml) | `[project] version = "..."` | `version = "0.1.1"` |
+| Python (setup.py) | `version="..."` | `version="0.1.1"` |
+| Node.js (package.json) | `"version": "..."` | `"version": "0.1.1"` |
+| Rust (Cargo.toml) | `[package] version = "..."` | `version = "0.1.1"` |
+| Go | 无固定字段，构建时注入 | `-X main.version=0.1.1` |
+
+**Step 3：更新变更日志**
+
+在 `CHANGELOG.md` 或 Release Notes 中记录本次改动。
+
+**版本号规范（语义化版本 SemVer）：`主版本.次版本.修订号`**
+
+| 变更类型 | 升级位置 | 示例 |
+|---------|---------|------|
+| 不兼容的大改动 | 主版本 MAJOR | `0.1.0` → `1.0.0` |
+| 新增功能（向后兼容） | 次版本 MINOR | `1.0.0` → `1.1.0` |
+| Bug 修复 | 修订号 PATCH | `1.1.0` → `1.1.1` |
+
+### 10.3 提交改动并打标签
+
+```bash
+# 1. 提交所有改动
+git add .
+git commit -m "chore: 发布 v1.1.0，新增 xxx 功能"
+
+# 2. 打带注释的标签（推荐，含作者/日期/说明）
+git tag -a v1.1.0 -m "Release v1.1.0"
+
+# 3. 推送代码与标签
+git push origin main           # 推送代码
+git push origin v1.1.0         # 推送单个标签
+
+# 或一步到位：推送代码，并附带所有可达的带注释标签
+git push --follow-tags
+```
+
+> `--follow-tags` 只会推送"能被本次推送到达"的带注释标签，避免误推无关标签，安全高效。
+
+### 10.4 编写 GitHub Actions Workflow
+
+Workflow 是 GitHub 的自动化流水线，定义在仓库的 `.github/workflows/*.yml` 文件中。以下是一个以 Python（uv）项目为例、支持多平台矩阵构建、并在打 tag 时自动发布 Release 的完整示例：
+
+```yaml
+# .github/workflows/release.yml
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'                    # 推送 v 开头的标签时触发
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]   # 各平台并行构建
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: Build package
+        run: uv build             # 在 dist/ 生成 sdist + wheel
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.os }}
+          path: dist/
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write             # 必须授予写权限才能创建 Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true     # 合并各平台产物
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**           # 上传产物到 Release
+          generate_release_notes: true   # 自动生成发布说明
+```
+
+关键配置说明：
+
+| 配置 | 作用 |
+|------|------|
+| `on.push.tags: ['v*']` | 只有推送 `v` 开头标签才触发，避免每次 push 都构建 |
+| `strategy.matrix` | 多平台并行构建，产出各平台 pkg 包 |
+| `permissions.contents: write` | 授予创建 Release 的权限（默认只读，缺失会导致失败） |
+| `softprops/action-gh-release` | 自动创建 Release 并上传 `files` 指定的产物 |
+
+> 若需要各平台的**独立可执行文件**（如 PyInstaller 打包出的 exe / macOS 可执行程序），在 `uv build` 之外补充打包步骤，按 `${{ matrix.os }}` 区分产物即可。Go 项目则常用 `goreleaser`，Node 项目常用 `npm pack` 或 `pkg`，思路一致。
+
+### 10.5 创建与更新 Release
+
+**方式一：Workflow 自动创建（推荐）**
+
+按 10.4 配置后，`git push --follow-tags` 即可全自动完成"构建 → 上传产物 → 创建 Release"，无需手动操作。
+
+**方式二：命令行手动创建（gh CLI）**
+
+```bash
+# 安装并登录 GitHub CLI
+brew install gh
+gh auth login
+
+# 基于已有 tag 创建 Release，自动生成发布说明
+gh release create v1.1.0 --generate-notes
+
+# 附带构建产物
+gh release create v1.1.0 dist/*.whl dist/*.tar.gz --generate-notes
+
+# 查看 Release 列表
+gh release list
+
+# 往已有 Release 追加产物
+gh release upload v1.1.0 dist/*.whl
+
+# 删除某个 Release（连同对应产物）
+gh release delete v1.0.0
+```
+
+**方式三：网页手动创建**
+
+GitHub 仓库 → `Releases` → `Draft a new release` → 选择 tag → 填写说明 → 上传产物 → `Publish release`。
+
+**Release 与 tag 的关系：**
+
+| 概念 | 说明 |
+|------|------|
+| tag | 指向某个提交的"不可变标记"，属于 Git 本身 |
+| Release | GitHub 平台概念，挂在 tag 之上，可附带说明、安装包、源码 |
+
+一个 tag 最多对应一个 Release；删除 tag 前需先删除对应的 Release。
+
+### 10.6 常见问题排查
+
+**Q1：推送 tag 后 workflow 没有触发**
+
+```yaml
+# 确认触发规则匹配正确
+on:
+  push:
+    tags:
+      - 'v*'
+```
+
+同时确认 workflow 文件位于默认分支（main/master）上，且文件名以 `.yml` 或 `.yaml` 结尾。
+
+**Q2：Release 创建失败，提示权限不足**
+
+```yaml
+# 在 release job 中显式声明写权限
+permissions:
+  contents: write
+```
+
+**Q3：tag 已存在，重新打标签报错**
+
+```bash
+git tag -d v1.1.0                          # 删除本地 tag
+git tag -a v1.1.0 -m "说明" 提交ID          # 重新指向正确提交
+git push origin :refs/tags/v1.1.0          # 删除远程旧 tag
+git push origin v1.1.0                     # 推送新 tag
+```
+
+**Q4：版本号写错了，想换个版本重新发布**
+
+```bash
+# 撤销刚才的提交（保留代码改动）
+git reset --soft HEAD~1
+# 修改版本号后重新提交、打新 tag、推送
+```
+
+---
+
+## 第十一章 常用命令速查表
 
 ### 仓库操作
 
@@ -1072,6 +1314,8 @@ git blame 文件名
 | 命令 | 作用 |
 |------|------|
 | `git tag -a v1.0 -m "说明"` | 打标签 |
+| `git push --follow-tags` | 推送代码并附带标签 |
+| `gh release create <tag>` | 创建 Release |
 | `git cherry-pick <commit>` | 挑选提交 |
 | `git rebase <branch>` | 变基 |
 | `git blame <file>` | 查看逐行作者 |
